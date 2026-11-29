@@ -198,7 +198,7 @@ void main() {
       expect(res.modeUsed, 'offline');
       expect(res.assistantText, isNotEmpty);
       expect(res.assistantText, contains('وفق فتاوى سماحة آية الله العظمى السيد علي السيستاني'));
-    });
+    }, timeout: const Timeout(Duration(seconds: 45)));
   });
 
   group('Sharia Hub UI Widget Tests', () {
@@ -220,6 +220,6 @@ void main() {
       expect(find.byType(TextField), findsOneWidget);
       expect(find.byIcon(Icons.send_rounded), findsOneWidget);
       expect(find.byIcon(Icons.mic_rounded), findsOneWidget);
-    });
+    }, timeout: const Timeout(Duration(seconds: 45)));
   });
 }

@@ -110,6 +110,39 @@ class ShariaDownloadService extends ChangeNotifier {
     ),
   ];
 
+  List<ShariaPackageInfo> optionalSpecializedPackages = const [
+    ShariaPackageInfo(
+      id: 'sadiqoon_fiqh_embed_q8',
+      title: 'محرك Fiqh-Embed AR/FA المتخصص (GGUF Q8)',
+      description: 'نموذج صادقون المتخصص في فقه أهل البيت (ع) بدقة 1024 بعداً مبني على BGE-M3 (للأجهزة ذات الذاكرة العالية 6GB+ RAM).',
+      sizeBytes: 605 * 1024 * 1024,
+      version: 'v1.0.0',
+      sha256Checksum: 'fiqh_embed_q8_sadiqoon',
+      relativePath: 'models/fiqh-embed-ar-fa-Q8_0.gguf',
+      downloadUrl: 'https://huggingface.co/sadiqoon/fiqh-embed-ar-fa-gguf/resolve/main/fiqh-embed-ar-fa-Q8_0.gguf',
+    ),
+    ShariaPackageInfo(
+      id: 'sadiqoon_fiqh_rerank',
+      title: 'محرك إعادة الترتيب الدقيق Fiqh-Rerank AR/FA',
+      description: 'نموذج Cross-Encoder لإعادة ترتيب أفضل 40 مسألة لرفع دقة الإجابة في المسائل المتشابهة.',
+      sizeBytes: 1083 * 1024 * 1024,
+      version: 'v1.0.0',
+      sha256Checksum: 'fiqh_rerank_sadiqoon',
+      relativePath: 'models/fiqh-rerank-ar-fa.safetensors',
+      downloadUrl: 'https://huggingface.co/sadiqoon/fiqh-rerank-ar-fa/resolve/main/model.safetensors',
+    ),
+    ShariaPackageInfo(
+      id: 'sadiqoon_sadiq_cite_8b',
+      title: 'نموذج التوثيق الحرفي Sadiq-Cite 8B (GGUF Q4_K_M)',
+      description: 'نموذج استنطاق واقتباس النصوص الشرعية وتوثيقها بالكتاب والصفحة دون أي إفتاء آلي (للخوادم المحلية وحواسب سطح المكتب).',
+      sizeBytes: 4794 * 1024 * 1024,
+      version: 'v0.1.0',
+      sha256Checksum: 'sadiq_cite_8b_q4_sadiqoon',
+      relativePath: 'models/sadiq-cite-8b-Q4_K_M.gguf',
+      downloadUrl: 'https://huggingface.co/sadiqoon/sadiq-cite-8b-GGUF/resolve/main/sadiq-cite-8b-Q4_K_M.gguf',
+    ),
+  ];
+
   Future<void> _init() async {
     final prefs = await SharedPreferences.getInstance();
     final completed = prefs.getBool(_prefKeyCompleted) ?? false;

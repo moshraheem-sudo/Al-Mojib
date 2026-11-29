@@ -5,6 +5,8 @@ import 'sharia_search_service.dart';
 import 'sharia_semantic_ai_service.dart';
 import 'sharia_intent_classifier.dart';
 import 'arabic_nlp_service.dart';
+import 'fiqh_glossary_service.dart';
+import 'sadiq_cite_service.dart';
 
 enum ShariaSearchMode {
   offline,
@@ -204,7 +206,7 @@ class ShariaHybridSearchService {
       }
     }
 
-    final assistantText = _generateAssistantResponse(
+    String assistantText = _generateAssistantResponse(
       query: query,
       results: finalResults,
       verifiedRuling: verifiedDirectRuling,
@@ -212,6 +214,21 @@ class ShariaHybridSearchService {
       intent: intent,
       rejectionReason: rejectionReason,
     );
+
+    // Optional Sadiq-Cite 8B Grounded Synthesis if enabled
+    if (SadiqCiteService().isEnabled && finalResults.isNotEmpty) {
+      final sadiqCitedReply = await SadiqCiteService().citeQuestion(
+        question: query,
+        passages: finalResults.take(4).toList(),
+      );
+      if (sadiqCitedReply != null && sadiqCitedReply.isNotEmpty) {
+        assistantText = sadiqCitedReply;
+      }
+    }
+
+    final retrievalMethod = SadiqCiteService().isEnabled
+        ? 'Dense Vector (E5) + FTS5 (BM25) + Sadiq-Cite 8B Verbatim Grounding'
+        : 'Dense Vector (multilingual-e5) + Sparse SQLite FTS5 (BM25)';
 
     return ShariaAssistantResult(
       assistantText: assistantText,
@@ -226,7 +243,7 @@ class ShariaHybridSearchService {
       modelStatus: inference.statusMessage,
       vectorDimensions: inference.dimensions,
       vectorNorm: inference.vectorNorm,
-      retrievalMethod: 'Dense Vector (multilingual-e5) + Sparse SQLite FTS5 (BM25)',
+      retrievalMethod: retrievalMethod,
     );
   }
 

@@ -71,10 +71,54 @@ OFFICIAL_BOOKS_METADATA = {
     }
 }
 
-def clean_arabic_text(text: str) -> str:
-    """Removes noise, normalizes line breaks and whitespace."""
+class TurathOcrFixer:
+    """
+    Turath-OCR-Fix module (inspired by sadiqoon/turath-ocr-fix):
+    Repairs common OCR errors in historical and scanned Arabic/Persian fiqh texts.
+    Restores flattened hamzas, fixes spaced splits, removes broken tatweel, and normalizes punctuation.
+    """
+    COMMON_HAMZA_MAP = {
+        'الاسلام': 'الإسلام',
+        'الانسان': 'الإنسان',
+        'الايمان': 'الإيمان',
+        'الاحكام': 'الأحكام',
+        'ايات': 'آيات',
+        'قران': 'قرآن',
+        'مساله': 'مسألة',
+        'رووس': 'رؤوس',
+        'شؤون': 'شؤون',
+        'مسولية': 'مسؤولية',
+        'هيئه': 'هيئة',
+        'بيئه': 'بيئة',
+        'صلاه': 'صلاة',
+        'زكاه': 'زكاة',
+        'جنابه': 'جنابة',
+    }
+
+    @classmethod
+    def fix_text(cls, text: str) -> str:
+        if not text:
+            return ""
+        # 1. Strip orphan tatweel/kashida
+        text = re.sub(r'\u0640+', '', text)
+        # 2. Fix broken word splits produced by OCR
+        text = re.sub(r'(\b\w{2,})\s+([هكهمكننا])\b', r'\1\2', text)
+        # 3. Fix comma and semicolon spacing
+        text = re.sub(r'\s+([،؛:\.?!])', r'\1', text)
+        text = re.sub(r'([،؛:\.?!])(?=[^\s\d])', r'\1 ', text)
+        # 4. Normalize Persian letter drift in Arabic texts
+        text = text.replace('ك', 'ك').replace('ی', 'ي')
+        # 5. Fix common flattened hamzas in fiqh corpus
+        words = text.split()
+        fixed_words = [cls.COMMON_HAMZA_MAP.get(w, w) for w in words]
+        return " ".join(fixed_words)
+
+def clean_arabic_text(text: str, apply_ocr_fix: bool = True) -> str:
+    """Removes noise, normalizes line breaks and applies Turath OCR fixes."""
     text = re.sub(r'[\r\n]+', '\n', text)
     text = re.sub(r'[ \t]+', ' ', text)
+    if apply_ocr_fix:
+        text = TurathOcrFixer.fix_text(text)
     return text.strip()
 
 def extract_masael_from_pdf(pdf_path: Path):
