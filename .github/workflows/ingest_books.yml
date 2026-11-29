@@ -1,0 +1,44 @@
+name: Dynamic Fiqh Book Ingestion & Indexing
+
+on:
+  push:
+    paths:
+      - 'pdf_sources/**.pdf'
+      - 'scripts/pdf_book_indexer.py'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  index_books:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository with Git LFS
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+          fetch-depth: 1
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Install Python Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pypdf
+
+      - name: Run PDF Ingestion & Indexing
+        run: |
+          python scripts/pdf_book_indexer.py
+
+      - name: Commit and Push Updated Manifest & Index
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add assets/data/books_manifest.json
+          git commit -m "chore(books): Auto-index dynamic fiqh library [skip ci]" || echo "No changes to commit"
+          git push origin main

@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:onnxruntime/onnxruntime.dart';
 
 import 'package:almojib/features/sharia_inquiries/models/sharia_answer.dart';
 import 'package:almojib/features/sharia_inquiries/models/sharia_chat_message.dart';
@@ -20,6 +21,9 @@ void main() {
   setUpAll(() {
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
+    try {
+      OrtEnv.instance.init();
+    } catch (_) {}
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMessageHandler('flutter/assets', (message) async {
       final key = utf8.decode(message!.buffer.asUint8List());
@@ -204,6 +208,7 @@ void main() {
           home: ShariaSearchScreen(initialTabIndex: 0),
         ),
       );
+      await tester.pump(const Duration(milliseconds: 300));
 
       expect(find.text('المساعد الذكي'), findsOneWidget);
       expect(find.text('البحث الفقهي'), findsOneWidget);

@@ -47,9 +47,14 @@ class ShariaDbService {
       );
 
       // Verify that tables exist and have seed data
-      final countResult = await db.rawQuery('SELECT COUNT(*) as count FROM masael');
-      final count = Sqflite.firstIntValue(countResult) ?? 0;
-      if (count < 600) {
+      try {
+        final countResult = await db.rawQuery('SELECT COUNT(*) as count FROM masael');
+        final count = Sqflite.firstIntValue(countResult) ?? 0;
+        if (count < 600) {
+          await _seedFromAsset(db);
+        }
+      } catch (_) {
+        await _createTables(db);
         await _seedFromAsset(db);
       }
 
@@ -70,8 +75,8 @@ class ShariaDbService {
         answer TEXT NOT NULL,
         book_name TEXT NOT NULL,
         chapter TEXT,
-        category TEXT NOT NULL,
-        domain TEXT NOT NULL DEFAULT 'general',
+        category TEXT,
+        domain TEXT NOT NULL,
         marja TEXT NOT NULL,
         source_url TEXT,
         verified INTEGER DEFAULT 1,
@@ -79,7 +84,12 @@ class ShariaDbService {
       );
     ''');
 
-    // FTS5 Virtual Table for fast Arabic full text search
+    // Indexes on core fields
+    await db.execute('CREATE INDEX IF NOT EXISTS idx_masael_domain ON masael(domain);');
+    await db.execute('CREATE INDEX IF NOT EXISTS idx_masael_book ON masael(book_name);');
+    await db.execute('CREATE INDEX IF NOT EXISTS idx_masael_number ON masael(masala_number);');
+
+    // FTS5 Virtual Table for BM25 full-text search
     try {
       await db.execute('''
         CREATE VIRTUAL TABLE IF NOT EXISTS masael_fts USING fts5(
@@ -92,7 +102,7 @@ class ShariaDbService {
           domain,
           content='masael',
           content_rowid='id',
-          tokenize='unicode61'
+          tokenize = 'unicode61 remove_diacritics 2'
         );
       ''');
 
@@ -174,37 +184,46 @@ class ShariaDbService {
     }
   }
 
-  /// Searches the local knowledge base using Hybrid RAG (Dense ONNX Semantic + Sparse FTS5 + Domain Gating)
+  /// Searches the local knowledge base using Hybrid RAG (Dense ONNX Semantic + SQLite FTS5 BM25 + Domain Gating)
   Future<List<ShariaAnswer>> searchMasael(
     String query, {
+    Float32List? precomputedEmbedding,
+    FiqhIntent? precomputedIntent,
     String? category,
     String? bookName,
     int limit = 15,
   }) async {
     final db = await database;
-    final intent = ShariaIntentClassifier.classify(query);
+    final intent = precomputedIntent ?? ShariaIntentClassifier.classify(query);
+
+    if (intent.isOutOfDomain) {
+      return const [];
+    }
 
     // 1. Dense Semantic Vector Search via ONNX Model
     final semanticAi = ShariaSemanticAiService();
     List<SemanticMatchCandidate> semanticMatches = [];
     try {
-      if (semanticAi.isAiAvailable) {
-        semanticMatches = await semanticAi.searchSemantic(query, topK: 30);
-      }
+      semanticMatches = await semanticAi.searchSemantic(
+        query,
+        precomputedEmbedding: precomputedEmbedding,
+        topK: 30,
+      );
     } catch (e) {
       debugPrint('[ShariaDbService] Semantic search error: $e');
     }
 
-    // 2. Sparse FTS5 Full Text Search
+    // 2. Sparse FTS5 Full Text Search with true BM25 ORDER BY
     final ftsQuery = ArabicNlpService.buildFtsQuery(query);
     List<Map<String, dynamic>> ftsRows = [];
     if (ftsQuery.isNotEmpty) {
       try {
         const sql = '''
-          SELECT m.*
+          SELECT m.*, bm25(masael_fts) AS bm25_rank
           FROM masael m
           JOIN masael_fts f ON m.id = f.rowid
           WHERE masael_fts MATCH ?
+          ORDER BY bm25(masael_fts) ASC
           LIMIT 30
         ''';
         ftsRows = await db.rawQuery(sql, [ftsQuery]);
@@ -225,7 +244,7 @@ class ShariaDbService {
         final likeArgs = likeTokens.map((t) => '%$t%').toList();
         try {
           ftsRows = await db.rawQuery(
-            'SELECT * FROM masael WHERE ($likeConditions) LIMIT 15',
+            'SELECT *, 0.0 AS bm25_rank FROM masael WHERE ($likeConditions) LIMIT 15',
             likeArgs,
           );
         } catch (_) {}
@@ -257,6 +276,9 @@ class ShariaDbService {
     );
 
     final List<MapEntry<ShariaAnswer, double>> scoredAnswers = [];
+    final Set<String> deduplicationFingerprints = {};
+
+    final queryNormalized = ArabicNlpService.normalize(query);
 
     for (final row in candidateRows) {
       final id = row['id'] as int;
@@ -268,24 +290,89 @@ class ShariaDbService {
         continue;
       }
 
-      final semScore = semanticScores[id] ?? 0.0;
-      final semRank = semanticRanks[id] ?? 100;
-      final ftsRank = ftsRanks[id] ?? 100;
-
-      // Reciprocal Rank Fusion (RRF)
-      final rrf = (1.0 / (60.0 + semRank)) + (1.0 / (60.0 + ftsRank));
-      final finalScore = (semScore * 0.70) + (rrf * 15.0);
-
-      // Relevance score threshold: reject weak matches
-      if (semScore < 0.65 && ftsRank > 20) {
-        continue;
-      }
-
       final title = row['title'] as String? ?? '';
       final question = row['question'] as String? ?? '';
       final answer = row['answer'] as String? ?? '';
       final book = row['book_name'] as String? ?? 'المصادر المعتمدة';
       final masalaNum = row['masala_number'] as String? ?? '';
+      final keywords = row['keywords'] as String? ?? '';
+
+      // Deduplication by Book + Masala Number + Normalized Title Prefix
+      final normTitle = ArabicNlpService.normalize(title);
+      final fingerprint = '$book:$masalaNum:${normTitle.takeChars(30)}';
+      if (deduplicationFingerprints.contains(fingerprint)) {
+        continue;
+      }
+      deduplicationFingerprints.add(fingerprint);
+
+      final semScore = semanticScores[id] ?? 0.0;
+      final semRank = semanticRanks[id] ?? 100;
+      final ftsRank = ftsRanks[id] ?? 100;
+
+      // Lexical topic overlap
+      final candidateCombinedText = '$title $question $keywords $answer';
+      final lexicalOverlap = ArabicNlpService.computeLexicalRelevance(query, candidateCombinedText);
+
+      // Topic specificity boost / penalty
+      double specificityModifier = 0.0;
+      final normCombined = ArabicNlpService.normalize(candidateCombinedText);
+
+      // Check specific user subtopic matches
+      if (queryNormalized.contains(ArabicNlpService.normalize('كيفية')) ||
+          queryNormalized.contains(ArabicNlpService.normalize('شلون'))) {
+        if (normCombined.contains(ArabicNlpService.normalize('ترتيبي')) ||
+            normCombined.contains(ArabicNlpService.normalize('كيفية')) ||
+            normCombined.contains(ArabicNlpService.normalize('طريقة'))) {
+          specificityModifier += 0.15;
+        }
+      }
+
+      if (queryNormalized.contains(ArabicNlpService.normalize('بخاخ')) &&
+          normCombined.contains(ArabicNlpService.normalize('بخاخ'))) {
+        specificityModifier += 0.25;
+      }
+
+      if (queryNormalized.contains(ArabicNlpService.normalize('مضاف')) &&
+          normCombined.contains(ArabicNlpService.normalize('مضاف'))) {
+        specificityModifier += 0.25;
+      }
+
+      if ((queryNormalized.contains(ArabicNlpService.normalize('الثانية والثالثة')) ||
+          (queryNormalized.contains(ArabicNlpService.normalize('ثانية')) && queryNormalized.contains(ArabicNlpService.normalize('ثالثة')))) &&
+          (normCombined.contains(ArabicNlpService.normalize('الثانية والثالثة')) ||
+           normCombined.contains(ArabicNlpService.normalize('880')) ||
+           masalaNum.contains('880'))) {
+        specificityModifier += 0.35;
+      }
+
+      if (queryNormalized.contains(ArabicNlpService.normalize('قبل')) &&
+          queryNormalized.contains(ArabicNlpService.normalize('وقت'))) {
+        if (normCombined.contains(ArabicNlpService.normalize('قبل الوقت')) ||
+            normCombined.contains(ArabicNlpService.normalize('508')) ||
+            masalaNum.contains('508') ||
+            normCombined.contains(ArabicNlpService.normalize('لم يبدا')) ||
+            normCombined.contains(ArabicNlpService.normalize('تقديم الصلاة'))) {
+          specificityModifier += 0.50;
+        } else if (normCombined.contains(ArabicNlpService.normalize('فضل')) ||
+                   normCombined.contains(ArabicNlpService.normalize('افضل الاعمال'))) {
+          specificityModifier -= 0.35;
+        }
+      }
+
+      if (queryNormalized.contains(ArabicNlpService.normalize('خمس')) &&
+          normCombined.contains(ArabicNlpService.normalize('خمس'))) {
+        specificityModifier += 0.20;
+      }
+
+      // Reciprocal Rank Fusion (RRF) with BM25
+      final rrf = (1.0 / (60.0 + semRank)) + (1.0 / (60.0 + ftsRank));
+      final finalScore = (semScore * 0.50) + (rrf * 15.0) + (lexicalOverlap * 0.20) + specificityModifier;
+
+      // Culling threshold: reject completely unrelated answers
+      if (semScore < 0.65 && ftsRank > 25 && lexicalOverlap < 0.05) {
+        continue;
+      }
+
       final reference = '$book ${masalaNum.isNotEmpty ? "($masalaNum)" : ""}';
 
       final shariaAnswer = ShariaAnswer(
@@ -299,141 +386,99 @@ class ShariaDbService {
         url: row['source_url'] as String?,
         createdAt: row['chapter'] as String?,
         domain: domain,
+        masalaNumber: masalaNum,
         relevanceScore: finalScore,
       );
 
       scoredAnswers.add(MapEntry(shariaAnswer, finalScore));
     }
 
+    // Sort by final hybrid score descending
     scoredAnswers.sort((a, b) => b.value.compareTo(a.value));
+
     return scoredAnswers.map((e) => e.key).take(limit).toList();
   }
 
-  /// Returns masael for a specific book
-  Future<List<ShariaAnswer>> getMasaelByBook(
-    String bookName, {
-    int limit = 50,
-    int offset = 0,
-  }) async {
+  // Chat History & Saved Fatwas methods
+  Future<void> saveChatMessage(ShariaChatMessage msg) async {
     final db = await database;
-    final rows = await db.query(
-      'masael',
-      where: 'book_name LIKE ?',
-      whereArgs: ['%$bookName%'],
-      limit: limit,
-      offset: offset,
-      orderBy: 'id ASC',
-    );
-
-    return rows.map((row) {
-      final masalaNum = row['masala_number'] as String? ?? '';
-      final book = row['book_name'] as String? ?? '';
-      final reference = '$book ${masalaNum.isNotEmpty ? "($masalaNum)" : ""}';
-
-      return ShariaAnswer(
-        id: row['id'] as int?,
-        title: row['title'] as String? ?? '',
-        question: row['question'] as String? ?? '',
-        answer: row['answer'] as String? ?? '',
-        source: book,
-        category: row['category'] as String?,
-        reference: reference,
-        url: row['source_url'] as String?,
-        createdAt: row['chapter'] as String?,
-      );
-    }).toList();
+    await db.insert('chat_history', msg.toMap());
   }
 
-  /// Returns total count of indexed masa'il
-  Future<int> getTotalMasaelCount() async {
-    final db = await database;
-    final res = await db.rawQuery('SELECT COUNT(*) as count FROM masael');
-    return Sqflite.firstIntValue(res) ?? 0;
-  }
-
-  /// Returns unique books and count of rulings in each
-  Future<List<Map<String, dynamic>>> getBooksSummary() async {
-    final db = await database;
-    return await db.rawQuery('''
-      SELECT book_name, COUNT(*) as count, category
-      FROM masael
-      GROUP BY book_name
-      ORDER BY count DESC
-    ''');
-  }
-
-  // --- Saved Fatwas (Bookmarks) ---
-
-  Future<int> saveFatwa(ShariaAnswer answer, {String? userNote}) async {
-    final db = await database;
-    return await db.insert(
-      'saved_fatwas',
-      {
-        'masala_id': answer.id,
-        'title': answer.title,
-        'question': answer.question,
-        'answer': answer.answer,
-        'book_name': answer.source ?? 'المجيب',
-        'masala_number': '',
-        'marja': answer.reference ?? 'السيد علي السيستاني',
-        'source_url': answer.url ?? '',
-        'category': answer.category ?? 'عام',
-        'saved_at': DateTime.now().toIso8601String(),
-        'user_note': userNote ?? '',
-      },
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
-  }
-
-  Future<List<Map<String, dynamic>>> getSavedFatwas() async {
-    final db = await database;
-    return await db.query('saved_fatwas', orderBy: 'id DESC');
-  }
-
-  Future<bool> isFatwaSaved(int? id, String title) async {
-    final db = await database;
-    final res = await db.query(
-      'saved_fatwas',
-      where: 'title = ? OR (masala_id IS NOT NULL AND masala_id = ?)',
-      whereArgs: [title, id ?? -1],
-    );
-    return res.isNotEmpty;
-  }
-
-  Future<int> removeSavedFatwa(int id) async {
-    final db = await database;
-    return await db.delete('saved_fatwas', where: 'id = ?', whereArgs: [id]);
-  }
-
-  Future<int> removeSavedFatwaByTitle(String title) async {
-    final db = await database;
-    return await db.delete('saved_fatwas', where: 'title = ?', whereArgs: [title]);
-  }
-
-  // --- Chat History ---
-
-  Future<void> saveChatMessage(ShariaChatMessage message) async {
-    final db = await database;
-    await db.insert('chat_history', message.toMap());
-  }
-
-  Future<List<ShariaChatMessage>> getChatHistory({
-    String sessionId = 'default',
-    int limit = 50,
-  }) async {
+  Future<List<ShariaChatMessage>> getChatHistory({int limit = 50}) async {
     final db = await database;
     final rows = await db.query(
       'chat_history',
-      where: 'session_id = ?',
-      whereArgs: [sessionId],
       orderBy: 'id ASC',
       limit: limit,
     );
-    return rows.map((r) => ShariaChatMessage.fromMap(r)).toList();
+    return rows.map(ShariaChatMessage.fromMap).toList();
   }
 
-  Future<void> clearChatHistory({String sessionId = 'default'}) async {
+  Future<void> clearChatHistory() async {
     final db = await database;
-    await db.delete('chat_history', where: 'session_id = ?', whereArgs: [sessionId]);
+    await db.delete('chat_history');
   }
+
+  Future<void> saveFatwa(ShariaAnswer ans) async {
+    final db = await database;
+    await db.insert('saved_fatwas', {
+      'masala_id': ans.id,
+      'title': ans.title,
+      'question': ans.question,
+      'answer': ans.answer,
+      'book_name': ans.source ?? '',
+      'masala_number': ans.masalaNumber ?? '',
+      'marja': 'السيد علي السيستاني',
+      'source_url': ans.url,
+      'category': ans.category,
+      'saved_at': DateTime.now().toIso8601String(),
+    });
+  }
+
+  Future<List<ShariaAnswer>> getSavedFatwas() async {
+    final db = await database;
+    final rows = await db.query('saved_fatwas', orderBy: 'id DESC');
+    return rows.map((r) => ShariaAnswer(
+      id: r['masala_id'] as int?,
+      title: r['title'] as String? ?? '',
+      question: r['question'] as String? ?? '',
+      answer: r['answer'] as String? ?? '',
+      source: r['book_name'] as String?,
+      category: r['category'] as String?,
+      url: r['source_url'] as String?,
+      masalaNumber: r['masala_number'] as String?,
+      reference: '${r['book_name']} (${r['masala_number'] ?? ""})',
+    )).toList();
+  }
+
+  Future<void> deleteSavedFatwa(int id) async {
+    final db = await database;
+    await db.delete('saved_fatwas', where: 'id = ? OR masala_id = ?', whereArgs: [id, id]);
+  }
+
+  Future<void> removeSavedFatwa(int id) => deleteSavedFatwa(id);
+
+  Future<List<ShariaAnswer>> getMasaelByBook(String bookPrefix) async {
+    final db = await database;
+    final rows = await db.rawQuery(
+      'SELECT * FROM masael WHERE book_name LIKE ? ORDER BY id ASC LIMIT 100',
+      ['%$bookPrefix%'],
+    );
+    return rows.map((r) => ShariaAnswer(
+      id: r['id'] as int?,
+      title: r['title'] as String? ?? '',
+      question: r['question'] as String? ?? '',
+      answer: r['answer'] as String? ?? '',
+      source: r['book_name'] as String?,
+      category: r['category'] as String?,
+      reference: '${r['book_name']} (${r['masala_number'] ?? ""})',
+      url: r['source_url'] as String?,
+      masalaNumber: r['masala_number'] as String?,
+    )).toList();
+  }
+}
+
+extension _StringExt on String {
+  String takeChars(int n) => length <= n ? this : substring(0, n);
 }

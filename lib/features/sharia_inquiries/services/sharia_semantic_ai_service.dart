@@ -16,23 +16,59 @@ class SemanticMatchCandidate {
   });
 }
 
-class SemanticDiagnosticInfo {
-  final bool isAiLoaded;
-  final String statusMessage;
-  final int vectorDimensions;
+class EmbeddingInferenceResult {
+  final Float32List? vector;
+  final int dimensions;
   final double vectorNorm;
-  final List<double> sampleVector;
-  final int inferenceTimeMs;
+  final int latencyMs;
+  final bool isSuccess;
+  final String statusMessage;
+  final List<int> tokenIds;
+
+  const EmbeddingInferenceResult({
+    required this.vector,
+    required this.dimensions,
+    required this.vectorNorm,
+    required this.latencyMs,
+    required this.isSuccess,
+    required this.statusMessage,
+    required this.tokenIds,
+  });
+
+  static const empty = EmbeddingInferenceResult(
+    vector: null,
+    dimensions: 0,
+    vectorNorm: 0.0,
+    latencyMs: 0,
+    isSuccess: false,
+    statusMessage: 'النموذج غير مهيأ',
+    tokenIds: [],
+  );
+}
+
+class SemanticDiagnosticInfo {
+  final String query;
+  final String normalizedQuery;
+  final int tokenCount;
+  final List<int> tokenIds;
+  final double vectorNorm;
+  final int dimensions;
+  final bool isModelLoaded;
+  final String modelStatus;
+  final int inferenceLatencyMs;
   final List<SemanticMatchCandidate> topCandidates;
 
   const SemanticDiagnosticInfo({
-    required this.isAiLoaded,
-    required this.statusMessage,
-    this.vectorDimensions = 0,
-    this.vectorNorm = 0.0,
-    this.sampleVector = const [],
-    this.inferenceTimeMs = 0,
-    this.topCandidates = const [],
+    required this.query,
+    required this.normalizedQuery,
+    required this.tokenCount,
+    required this.tokenIds,
+    required this.vectorNorm,
+    required this.dimensions,
+    required this.isModelLoaded,
+    required this.modelStatus,
+    required this.inferenceLatencyMs,
+    required this.topCandidates,
   });
 }
 
@@ -41,47 +77,42 @@ class ShariaSemanticAiService {
   factory ShariaSemanticAiService() => _instance;
   ShariaSemanticAiService._internal();
 
-  bool _isInitialized = false;
-  bool _isAiAvailable = false;
-  String _initStatus = 'لم يتم التهيئة بعد';
-
   OrtSession? _session;
   OrtSessionOptions? _sessionOptions;
+  bool _isInitialized = false;
+  bool _isAiAvailable = false;
+  String _initStatus = 'غير مهيأ';
 
-  // Compact vocabulary: token -> [id, score]
   final Map<String, int> _vocabIds = {};
   final Map<String, double> _vocabScores = {};
 
-  // Precomputed index: masalaId -> Float32List(384)
   final List<int> _indexedMasalaIds = [];
   final List<Float32List> _indexedVectors = [];
 
+  // Single-pass query embedding cache
+  final Map<String, EmbeddingInferenceResult> _inferenceCache = {};
+
   bool get isAiAvailable => _isAiAvailable;
+  bool get isInitialized => _isInitialized;
   String get initStatus => _initStatus;
   int get indexedCount => _indexedMasalaIds.length;
 
-  /// Initializes ONNX session, tokenizer vocabulary, and precomputed embeddings index
+  /// Initializes the local ONNX model, tokenizer vocabulary, and embeddings index
   Future<bool> initialize() async {
-    if (_isInitialized) return _isAiAvailable;
+    if (_isInitialized && _isAiAvailable) return true;
 
     try {
       debugPrint('[ShariaSemanticAI] Initializing Local AI Engine...');
+      OrtEnv.instance.init();
 
-      // 1. Initialize ONNX Environment
-      try {
-        OrtEnv.instance.init();
-      } catch (e) {
-        debugPrint('[ShariaSemanticAI] OrtEnv already initialized or init note: $e');
-      }
-
-      // 2. Load Model from Assets
+      // 1. Load ONNX Model Buffer from Assets
       final modelData = await rootBundle.load('assets/models/e5_small/model_quantized.onnx');
       final modelBytes = modelData.buffer.asUint8List();
 
       _sessionOptions = OrtSessionOptions();
       _session = OrtSession.fromBuffer(modelBytes, _sessionOptions!);
 
-      // 3. Load Compact Tokenizer Vocab
+      // 2. Load Compact Tokenizer Vocab
       final vocabData = await rootBundle.loadString('assets/models/e5_small/vocab_compact.json');
       final Map<String, dynamic> rawVocab = jsonDecode(vocabData);
 
@@ -94,13 +125,13 @@ class ShariaSemanticAiService {
         }
       });
 
-      // 4. Load Precomputed Embeddings Binary Index
+      // 3. Load Precomputed Embeddings Binary Index
       final binData = await rootBundle.load('assets/data/sharia_embeddings.bin');
       final binBytes = binData.buffer.asUint8List();
       _parseBinaryIndex(binBytes);
 
       _isAiAvailable = true;
-      _initStatus = 'نموذج Multilingual E5 Small يعمل بنجاح محلياً (ONNX Runtime INT8)';
+      _initStatus = 'يعمل محلياً (ONNX Runtime INT8)';
       debugPrint('[ShariaSemanticAI] $_initStatus. Indexed rulings: ${_indexedMasalaIds.length}');
     } catch (e, stack) {
       _isAiAvailable = false;
@@ -120,13 +151,8 @@ class ShariaSemanticAiService {
     final byteData = ByteData.sublistView(bytes);
     if (bytes.length < 12) return;
 
-    // Magic: SHAR
     final numRecords = byteData.getUint32(4, Endian.little);
     final dim = byteData.getUint32(8, Endian.little);
-
-    if (dim != 384) {
-      debugPrint('[ShariaSemanticAI] Warning: expected dim 384, found $dim');
-    }
 
     int offset = 12;
     for (int i = 0; i < numRecords; i++) {
@@ -146,15 +172,13 @@ class ShariaSemanticAiService {
     }
   }
 
-  /// Tokenizes text using SentencePiece Unigram algorithm matching HuggingFace exactly
+  /// Tokenizes text using SentencePiece Unigram dynamic programming
   List<int> tokenize(String text) {
     if (_vocabIds.isEmpty) return [0, 2];
 
-    // Prepend metaspace and replace spaces with metaspace U+2581
     final metaText = '\u2581${text.replaceAll(' ', '\u2581')}';
     final n = metaText.length;
 
-    // Viterbi dynamic programming
     final bestScores = List<double>.filled(n + 1, -1e9);
     final bestPrev = List<int?>.filled(n + 1, null);
     final bestTok = List<int?>.filled(n + 1, null);
@@ -180,7 +204,6 @@ class ShariaSemanticAiService {
       }
     }
 
-    // Backtrack
     final List<int> tokens = [];
     int curr = n;
     while (curr > 0) {
@@ -190,7 +213,6 @@ class ShariaSemanticAiService {
         tokens.add(tokId);
         curr = prev;
       } else {
-        // Fallback for single unknown char
         curr -= 1;
         tokens.add(3); // <unk>
       }
@@ -199,108 +221,178 @@ class ShariaSemanticAiService {
     return [0, ...tokens.reversed, 2]; // <s> ... </s>
   }
 
-  /// Generates a real 384-dimensional dense vector embedding using local ONNX model
-  Future<Float32List?> embedQuery(String query) async {
+  /// Single-pass embedding inference: computes embedding once and caches it
+  Future<EmbeddingInferenceResult> inferEmbedding(String query) async {
+    final cacheKey = query.trim();
+    if (_inferenceCache.containsKey(cacheKey)) {
+      return _inferenceCache[cacheKey]!;
+    }
+
     if (!_isInitialized) {
       await initialize();
     }
     if (!_isAiAvailable || _session == null) {
-      return null;
+      return EmbeddingInferenceResult(
+        vector: null,
+        dimensions: 0,
+        vectorNorm: 0.0,
+        latencyMs: 0,
+        isSuccess: false,
+        statusMessage: _initStatus,
+        tokenIds: const [],
+      );
     }
 
+    final sw = Stopwatch()..start();
     try {
-      // E5 requirement: prefix with 'query: ' for queries
-      final normalizedQuery = ArabicNlpService.normalize(query);
-      final textWithPrefix = 'query: $normalizedQuery';
-
-      // 1. Tokenize
+      final textWithPrefix = 'query: $cacheKey';
       final tokens = tokenize(textWithPrefix);
 
-      // Pad / Truncate to fixed sequence length (e.g. 64)
       const seqLen = 64;
-      final inputIdsList = List<int>.filled(seqLen, 1); // 1 = <pad>
-      final attentionMaskList = List<int>.filled(seqLen, 0);
+      final inputIds = Int64List(seqLen);
+      final attentionMask = Int64List(seqLen);
 
-      final tokenCount = math.min(tokens.length, seqLen);
-      for (int i = 0; i < tokenCount; i++) {
-        inputIdsList[i] = tokens[i];
-        attentionMaskList[i] = 1;
-      }
-
-      final inputIds = Int64List.fromList(inputIdsList);
-      final attentionMask = Int64List.fromList(attentionMaskList);
-
-      final inputIdsTensor = OrtValueTensor.createTensorWithDataList(
-        inputIds,
-        [1, seqLen],
-      );
-      final attentionMaskTensor = OrtValueTensor.createTensorWithDataList(
-        attentionMask,
-        [1, seqLen],
-      );
-
-      final runOptions = OrtRunOptions();
-      final inputs = {
-        'input_ids': inputIdsTensor,
-        'attention_mask': attentionMaskTensor,
-      };
-
-      final outputs = _session!.run(runOptions, inputs);
-      final embeddingValue = outputs.isNotEmpty ? outputs[0] : null;
-      final rawList = embeddingValue?.value as List<dynamic>?;
-
-      inputIdsTensor.release();
-      attentionMaskTensor.release();
-      runOptions.release();
-
-      if (rawList == null || rawList.isEmpty) return null;
-
-      final firstBatch = rawList[0] as List<dynamic>;
-      final resultVec = Float32List(384);
-
-      double sumSq = 0.0;
-      for (int i = 0; i < 384; i++) {
-        final val = (firstBatch[i] as num).toDouble();
-        resultVec[i] = val;
-        sumSq += val * val;
-      }
-
-      // L2 Normalization
-      final norm = math.sqrt(sumSq);
-      if (norm > 0) {
-        for (int i = 0; i < 384; i++) {
-          resultVec[i] /= norm;
+      for (int i = 0; i < seqLen; i++) {
+        if (i < tokens.length) {
+          inputIds[i] = tokens[i];
+          attentionMask[i] = 1;
+        } else {
+          inputIds[i] = 1; // <pad>
+          attentionMask[i] = 0;
         }
       }
 
-      return resultVec;
+      final shape = [1, seqLen];
+      final inputIdsOrt = OrtValueTensor.createTensorWithDataList(inputIds, shape);
+      final attentionMaskOrt = OrtValueTensor.createTensorWithDataList(attentionMask, shape);
+
+      final inputs = {
+        'input_ids': inputIdsOrt,
+        'attention_mask': attentionMaskOrt,
+      };
+
+      final runOptions = OrtRunOptions();
+      final outputs = _session!.run(runOptions, inputs);
+
+      inputIdsOrt.release();
+      attentionMaskOrt.release();
+      runOptions.release();
+
+      final firstOutput = outputs.first;
+      final rawData = firstOutput?.value as List<dynamic>?;
+
+      if (rawData == null || rawData.isEmpty) {
+        outputs.forEach((element) => element?.release());
+        sw.stop();
+        return EmbeddingInferenceResult(
+          vector: null,
+          dimensions: 0,
+          vectorNorm: 0.0,
+          latencyMs: sw.elapsedMilliseconds,
+          isSuccess: false,
+          statusMessage: 'فشل استخراج مخرجات النموذج',
+          tokenIds: tokens,
+        );
+      }
+
+      // 3. Extract embedding vector (handles both [1, 384] direct output and [1, seqLen, 384] token states)
+      const hiddenDim = 384;
+      final pooled = Float32List(hiddenDim);
+
+      final row0 = rawData[0];
+      if (row0 is List && row0.isNotEmpty && row0.first is num) {
+        // Direct sentence embedding from model head [1, 384]
+        for (int d = 0; d < hiddenDim && d < row0.length; d++) {
+          pooled[d] = (row0[d] as num).toDouble();
+        }
+      } else if (row0 is List && row0.isNotEmpty && row0.first is List) {
+        // Token hidden states [1, seqLen, 384] with mean pooling
+        int validTokenCount = 0;
+        final limitTokens = math.min(row0.length, seqLen);
+        for (int t = 0; t < limitTokens; t++) {
+          if (attentionMask[t] == 1) {
+            validTokenCount++;
+            final hiddenState = row0[t] as List;
+            for (int d = 0; d < hiddenDim && d < hiddenState.length; d++) {
+              pooled[d] += (hiddenState[d] as num).toDouble();
+            }
+          }
+        }
+        if (validTokenCount > 0) {
+          for (int d = 0; d < hiddenDim; d++) {
+            pooled[d] /= validTokenCount;
+          }
+        }
+      }
+
+      // 4. L2 Normalization
+      double normSq = 0.0;
+      for (int d = 0; d < hiddenDim; d++) {
+        normSq += pooled[d] * pooled[d];
+      }
+      final norm = math.sqrt(normSq);
+      if (norm > 1e-12) {
+        for (int d = 0; d < hiddenDim; d++) {
+          pooled[d] /= norm;
+        }
+      }
+
+      outputs.forEach((element) => element?.release());
+      sw.stop();
+
+      final result = EmbeddingInferenceResult(
+        vector: pooled,
+        dimensions: pooled.length,
+        vectorNorm: norm,
+        latencyMs: sw.elapsedMilliseconds,
+        isSuccess: true,
+        statusMessage: 'يعمل محلياً (INT8 Quantized)',
+        tokenIds: tokens,
+      );
+
+      _inferenceCache[cacheKey] = result;
+      return result;
     } catch (e) {
-      debugPrint('[ShariaSemanticAI] Error during inference: $e');
-      return null;
+      sw.stop();
+      return EmbeddingInferenceResult(
+        vector: null,
+        dimensions: 0,
+        vectorNorm: 0.0,
+        latencyMs: sw.elapsedMilliseconds,
+        isSuccess: false,
+        statusMessage: 'خطأ أثناء الاستدلال: $e',
+        tokenIds: const [],
+      );
     }
   }
 
-  /// Searches the precomputed index using Cosine Similarity
+  /// Backward-compatible embedQuery
+  Future<Float32List?> embedQuery(String query) async {
+    final res = await inferEmbedding(query);
+    return res.vector;
+  }
+
+  /// Searches indexed Sharia rulings using Cosine Similarity against binary index
   Future<List<SemanticMatchCandidate>> searchSemantic(
     String query, {
-    int topK = 15,
+    Float32List? precomputedEmbedding,
+    int topK = 10,
   }) async {
-    final stopwatch = Stopwatch()..start();
-    final queryVec = await embedQuery(query);
-    stopwatch.stop();
-
+    final queryVec = precomputedEmbedding ?? await embedQuery(query);
     if (queryVec == null || _indexedVectors.isEmpty) {
       return const [];
     }
 
-    final candidates = <SemanticMatchCandidate>[];
-    final count = _indexedVectors.length;
+    final dim = queryVec.length;
+    final List<SemanticMatchCandidate> candidates = [];
 
-    for (int i = 0; i < count; i++) {
+    for (int i = 0; i < _indexedVectors.length; i++) {
       final docVec = _indexedVectors[i];
-      // Dot product of two unit vectors equals Cosine Similarity
+      if (docVec.length != dim) continue;
+
+      // Cosine similarity between L2-normalized vectors is pure dot product
       double dot = 0.0;
-      for (int d = 0; d < 384; d++) {
+      for (int d = 0; d < dim; d++) {
         dot += queryVec[d] * docVec[d];
       }
 
@@ -310,40 +402,33 @@ class ShariaSemanticAiService {
       ));
     }
 
-    // Sort descending by similarity score
     candidates.sort((a, b) => b.similarityScore.compareTo(a.similarityScore));
-
     return candidates.take(topK).toList();
   }
 
-  /// Returns detailed diagnostic report for developer debug mode
-  Future<SemanticDiagnosticInfo> getDiagnosticInfo(String query) async {
-    final sw = Stopwatch()..start();
-    final queryVec = await embedQuery(query);
-    sw.stop();
-
-    if (queryVec == null) {
-      return SemanticDiagnosticInfo(
-        isAiLoaded: _isAiAvailable,
-        statusMessage: _initStatus,
-      );
-    }
-
-    final top = await searchSemantic(query, topK: 5);
-
-    double sumSq = 0.0;
-    for (int i = 0; i < queryVec.length; i++) {
-      sumSq += queryVec[i] * queryVec[i];
-    }
+  /// Gathers real diagnostic info using single-pass inference result
+  Future<SemanticDiagnosticInfo> getDiagnosticInfo(
+    String query, {
+    EmbeddingInferenceResult? inferenceResult,
+  }) async {
+    final inf = inferenceResult ?? await inferEmbedding(query);
+    final topCandidates = await searchSemantic(
+      query,
+      precomputedEmbedding: inf.vector,
+      topK: 5,
+    );
 
     return SemanticDiagnosticInfo(
-      isAiLoaded: true,
-      statusMessage: 'نموذج ONNX يعمل بنجاح على المعالج المحلي',
-      vectorDimensions: queryVec.length,
-      vectorNorm: math.sqrt(sumSq),
-      sampleVector: queryVec.take(5).toList(),
-      inferenceTimeMs: sw.elapsedMilliseconds,
-      topCandidates: top,
+      query: query,
+      normalizedQuery: ArabicNlpService.normalize(query),
+      tokenCount: inf.tokenIds.length,
+      tokenIds: inf.tokenIds,
+      vectorNorm: inf.vectorNorm,
+      dimensions: inf.dimensions,
+      isModelLoaded: _isAiAvailable,
+      modelStatus: inf.statusMessage,
+      inferenceLatencyMs: inf.latencyMs,
+      topCandidates: topCandidates,
     );
   }
 }

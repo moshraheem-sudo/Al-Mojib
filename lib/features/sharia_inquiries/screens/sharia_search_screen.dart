@@ -219,21 +219,25 @@ class _ShariaSearchScreenState extends State<ShariaSearchScreen> with SingleTick
       textDirection: TextDirection.rtl,
       child: Scaffold(
         appBar: AppBar(
-          backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-          elevation: 0,
+          elevation: 2,
           centerTitle: true,
           title: const Text(
             'المجيب',
-            style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold),
+            style: TextStyle(
+              fontFamily: 'Cairo',
+              fontSize: 19,
+              fontWeight: FontWeight.bold,
+              color: Colors.white,
+            ),
           ),
           actions: [
             IconButton(
-              icon: const Icon(Icons.download_for_offline_outlined),
+              icon: const Icon(Icons.download_for_offline_outlined, color: Colors.white),
               tooltip: 'إدارة تنزيل وتحديث البيانات',
               onPressed: () => ShariaDownloadSheet.show(context),
             ),
             IconButton(
-              icon: const Icon(Icons.info_outline_rounded),
+              icon: const Icon(Icons.info_outline_rounded, color: Colors.white),
               tooltip: 'الضوابط الشرعية',
               onPressed: _showDisclaimerDialog,
             ),
@@ -241,9 +245,9 @@ class _ShariaSearchScreenState extends State<ShariaSearchScreen> with SingleTick
           bottom: TabBar(
             controller: _tabController,
             isScrollable: true,
-            labelColor: accent,
-            unselectedLabelColor: isDark ? Colors.white60 : Colors.black54,
-            indicatorColor: accent,
+            labelColor: const Color(0xFFD4AF37),
+            unselectedLabelColor: Colors.white70,
+            indicatorColor: const Color(0xFFD4AF37),
             indicatorWeight: 3,
             labelStyle: const TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.bold, fontSize: 12),
             tabs: const [

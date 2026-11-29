@@ -10,6 +10,7 @@ class ShariaAnswer {
   final String? createdAt;
   final String? domain;
   final double? relevanceScore;
+  final String? masalaNumber;
 
   const ShariaAnswer({
     this.id,
@@ -23,6 +24,7 @@ class ShariaAnswer {
     this.createdAt,
     this.domain,
     this.relevanceScore,
+    this.masalaNumber,
   });
 
   /// Parses an item from the Almojib search API.

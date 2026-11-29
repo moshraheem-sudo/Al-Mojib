@@ -13,7 +13,7 @@ class ShariaSavedFatwasView extends StatefulWidget {
 
 class _ShariaSavedFatwasViewState extends State<ShariaSavedFatwasView> {
   final ShariaDbService _dbService = ShariaDbService();
-  List<Map<String, dynamic>> _saved = [];
+  List<ShariaAnswer> _saved = [];
   bool _isLoading = true;
 
   @override
@@ -76,11 +76,11 @@ class _ShariaSavedFatwasViewState extends State<ShariaSavedFatwasView> {
       itemCount: _saved.length,
       itemBuilder: (context, index) {
         final item = _saved[index];
-        final id = item['id'] as int;
-        final title = item['title'] as String? ?? '';
-        final answer = item['answer'] as String? ?? '';
-        final book = item['book_name'] as String? ?? '';
-        final sourceUrl = item['source_url'] as String?;
+        final id = item.id ?? index;
+        final title = item.title;
+        final answer = item.answer;
+        final book = item.source ?? '';
+        final sourceUrl = item.url;
 
         return Container(
           margin: const EdgeInsets.only(bottom: 12),
@@ -132,13 +132,7 @@ class _ShariaSavedFatwasViewState extends State<ShariaSavedFatwasView> {
                 context,
                 MaterialPageRoute(
                   builder: (_) => ShariaAnswerScreen(
-                    answer: ShariaAnswer(
-                      title: title,
-                      question: item['question'] as String? ?? title,
-                      answer: answer,
-                      source: book,
-                      url: sourceUrl,
-                    ),
+                    answer: item,
                   ),
                 ),
               );

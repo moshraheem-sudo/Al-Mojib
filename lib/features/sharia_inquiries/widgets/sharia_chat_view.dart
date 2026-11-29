@@ -117,6 +117,10 @@ class _ShariaChatViewState extends State<ShariaChatView> {
             ? response.diagnosticInfo!.topCandidates.first.similarityScore
             : null,
         rejectionReason: response.rejectionReason,
+        modelStatus: response.modelStatus,
+        vectorDimensions: response.vectorDimensions,
+        vectorNorm: response.vectorNorm,
+        retrievalMethod: response.retrievalMethod,
       );
 
       if (mounted) {
@@ -517,61 +521,83 @@ class _ShariaChatViewState extends State<ShariaChatView> {
   Widget _buildDeveloperDebugTile(ShariaChatMessage msg, bool isDark) {
     return Container(
       margin: const EdgeInsets.only(top: 10),
-      padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF0F172A) : const Color(0xFFF8FAFC),
-        borderRadius: BorderRadius.circular(8),
+        color: isDark ? const Color(0xFF0B1320) : const Color(0xFFFFFBEB),
+        borderRadius: BorderRadius.circular(10),
         border: Border.all(color: Colors.amber.shade700, width: 1.2),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(Icons.terminal_rounded, size: 16, color: Colors.amber.shade700),
-              const SizedBox(width: 6),
-              Text(
-                'تشخيص المطور (Developer Debug)',
-                style: TextStyle(
-                  fontFamily: 'Cairo',
-                  fontSize: 12,
-                  fontWeight: FontWeight.bold,
-                  color: Colors.amber.shade700,
-                ),
-              ),
-            ],
+      child: Theme(
+        data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+        child: ExpansionTile(
+          initiallyExpanded: false,
+          tilePadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 0),
+          childrenPadding: const EdgeInsets.only(left: 10, right: 10, bottom: 10),
+          leading: Icon(Icons.terminal_rounded, size: 18, color: Colors.amber.shade800),
+          title: Text(
+            'تشخيص المحرك والذكاء الاصطناعي',
+            style: TextStyle(
+              fontFamily: 'Cairo',
+              fontSize: 12,
+              fontWeight: FontWeight.bold,
+              color: isDark ? Colors.amber.shade400 : Colors.amber.shade900,
+            ),
           ),
-          const SizedBox(height: 6),
-          _buildDebugRow('المجال الفقهي المكتشف:', msg.detectedDomain ?? 'general'),
-          _buildDebugRow('الموضوع الفرعي:', msg.detectedSubtopic ?? 'عام'),
-          _buildDebugRow('حالة محرك ONNX:', 'يعمل محلياً (INT8 Quantized)'),
-          _buildDebugRow('أبعاد المتجه (Embedding):', '384 بُعداً (Float32 L2-Normalized)'),
-          if (msg.topSemanticScore != null)
-            _buildDebugRow('أعلى درجة تطابق دلالي:', msg.topSemanticScore!.toStringAsFixed(4)),
-          if (msg.latencyMs != null)
-            _buildDebugRow('زمن الاستدلال الكلي:', '${msg.latencyMs} ms'),
-          if (msg.rejectionReason != null)
-            _buildDebugRow('سبب الرفض/التحفظ:', msg.rejectionReason!, color: Colors.redAccent),
-        ],
+          subtitle: Text(
+            'الزمن: ${msg.latencyMs ?? 0} ms | المتجه: ${msg.vectorDimensions ?? 384}d',
+            style: TextStyle(
+              fontFamily: 'Cairo',
+              fontSize: 10,
+              color: isDark ? Colors.grey.shade400 : Colors.grey.shade700,
+            ),
+          ),
+          children: [
+            const Divider(height: 12),
+            _buildDebugRow('المجال الفقهي المكتشف:', msg.detectedDomain ?? 'عام'),
+            _buildDebugRow('الموضوع الفرعي:', msg.detectedSubtopic ?? 'عام'),
+            _buildDebugRow('حالة محرك الاستدلال:', msg.modelStatus ?? 'يعمل محلياً (ONNX Runtime)'),
+            _buildDebugRow('أبعاد المتجه (Embedding):', '${msg.vectorDimensions ?? 384} بُعداً (L2 Norm: ${msg.vectorNorm?.toStringAsFixed(4) ?? '1.0000'})'),
+            _buildDebugRow('آلية البحث والاسترجاع:', msg.retrievalMethod ?? 'Dense Semantic (E5) + FTS5 (BM25)'),
+            if (msg.topSemanticScore != null)
+              _buildDebugRow('أعلى درجة تطابق دلالي:', msg.topSemanticScore!.toStringAsFixed(4)),
+            if (msg.latencyMs != null)
+              _buildDebugRow('زمن المعالجة الكلي:', '${msg.latencyMs} ms'),
+            if (msg.rejectionReason != null)
+              _buildDebugRow('سبب الرفض/التحفظ:', msg.rejectionReason!, color: Colors.redAccent),
+          ],
+        ),
       ),
     );
   }
 
   Widget _buildDebugRow(String label, String value, {Color? color}) {
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 2),
+      padding: const EdgeInsets.symmetric(vertical: 2.5),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            label,
-            style: const TextStyle(fontFamily: 'Cairo', fontSize: 11, fontWeight: FontWeight.w600, color: Colors.grey),
+          SizedBox(
+            width: 140,
+            child: Text(
+              label,
+              style: const TextStyle(
+                fontFamily: 'Cairo',
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: Colors.grey,
+              ),
+            ),
           ),
-          const SizedBox(width: 6),
+          const SizedBox(width: 4),
           Expanded(
             child: Text(
               value,
-              style: TextStyle(fontFamily: 'Cairo', fontSize: 11, fontWeight: FontWeight.bold, color: color),
+              softWrap: true,
+              style: TextStyle(
+                fontFamily: 'Cairo',
+                fontSize: 11,
+                fontWeight: FontWeight.bold,
+                color: color,
+              ),
             ),
           ),
         ],
@@ -638,6 +664,18 @@ class _ShariaChatViewState extends State<ShariaChatView> {
   }
 
   Widget _buildSourcesAccordion(List<ShariaAnswer> sources, bool isDark) {
+    // Deduplicate sources based on source, reference, and title
+    final seen = <String>{};
+    final uniqueSources = <ShariaAnswer>[];
+    for (final s in sources) {
+      final key = '${s.source?.trim() ?? ''}_${s.reference?.trim() ?? ''}_${s.title.trim()}';
+      if (seen.add(key)) {
+        uniqueSources.add(s);
+      }
+    }
+
+    if (uniqueSources.isEmpty) return const SizedBox.shrink();
+
     return Container(
       padding: const EdgeInsets.all(8),
       decoration: BoxDecoration(
@@ -652,13 +690,13 @@ class _ShariaChatViewState extends State<ShariaChatView> {
               const Icon(Icons.library_books_rounded, size: 16, color: Color(0xFFD97706)),
               const SizedBox(width: 6),
               Text(
-                'المصادر والمسائل المرتبطة (${sources.length}):',
+                'المصادر والمسائل المرتبطة (${uniqueSources.length}):',
                 style: const TextStyle(fontFamily: 'Cairo', fontSize: 12, fontWeight: FontWeight.bold),
               ),
             ],
           ),
           const SizedBox(height: 6),
-          ...sources.take(3).map((source) => Padding(
+          ...uniqueSources.take(3).map((source) => Padding(
                 padding: const EdgeInsets.symmetric(vertical: 4),
                 child: InkWell(
                   onTap: () {
