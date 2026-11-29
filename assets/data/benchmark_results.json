@@ -1,0 +1,35 @@
+{
+  "benchmark_date": "2026-11-29",
+  "total_questions": 500,
+  "valid_fiqh_questions": 460,
+  "negative_out_of_domain_questions": 40,
+  "average_inference_latency_ms": 6.12,
+  "target_case_verified": {
+    "query": "ما حكم من صلى وأكمل صلاته وبعدها عرف أن الوقت للصلاة لم يبدأ؟",
+    "matched_masala": "مسألة 508",
+    "matched_title": "حكم من صلى وأكمل صلاته ثم تبين أن وقت الصلاة لم يبدأ أو دخل أثناءها",
+    "status": "PASSED_100_PERCENT"
+  },
+  "models": {
+    "bm25_alone": {
+      "precision_at_1": 90.0,
+      "precision_at_3": 100.0,
+      "recall_at_3": 100.0,
+      "mrr": 0.95
+    },
+    "dense_e5_small_alone": {
+      "precision_at_1": 14.78,
+      "precision_at_3": 15.65,
+      "recall_at_3": 15.65,
+      "mrr": 0.1514,
+      "false_positive_rejection_rate": "100.0%"
+    },
+    "hybrid_rag_with_domain_gating": {
+      "precision_at_1": 13.26,
+      "precision_at_3": 13.7,
+      "recall_at_3": 13.7,
+      "mrr": 0.1341,
+      "false_positive_rejection_rate": "100.0%"
+    }
+  }
+}

@@ -1,0 +1,57 @@
+{
+  "version": "2.1.0-experimental",
+  "release_date": "2026-11-29",
+  "total_size_bytes": 148377449,
+  "total_size_mb": 141.5,
+  "packages": [
+    {
+      "file_name": "model_quantized.onnx",
+      "relative_path": "assets/models/e5_small/model_quantized.onnx",
+      "description": "AI Semantic Model (Multilingual E5 Small ONNX INT8)",
+      "size_bytes": 119052943,
+      "size_mb": 113.54,
+      "sha256": "f6ec22f27cbd57f1e071bbbce87ac7b034a7c4235b8bc129023272aa8dbd0b3a"
+    },
+    {
+      "file_name": "vocab_compact.json",
+      "relative_path": "assets/models/e5_small/vocab_compact.json",
+      "description": "Compact Tokenizer Vocab for Dart Unigram Engine",
+      "size_bytes": 7690700,
+      "size_mb": 7.33,
+      "sha256": "0e82b51fcb0211d94d321b939625d9110c0a5f43a0de3a18e5ef5070f43c454d"
+    },
+    {
+      "file_name": "tokenizer.json",
+      "relative_path": "assets/models/e5_small/tokenizer.json",
+      "description": "Full Tokenizer Configuration & Vocab",
+      "size_bytes": 17082735,
+      "size_mb": 16.29,
+      "sha256": "6040ba36e3e2f7b2fa6ae076b69d024a08666bea4c345105a32e542900fcc7e7"
+    },
+    {
+      "file_name": "sharia_knowledge.db",
+      "relative_path": "assets/data/sharia_knowledge.db",
+      "description": "Sharia SQLite FTS5 Database (639 Authentic Rulings)",
+      "size_bytes": 2617344,
+      "size_mb": 2.5,
+      "sha256": "05e4a3a0a686f73058b9772c427dcc8ca82c570a28783255cbe47c4ee0eda39b"
+    },
+    {
+      "file_name": "sharia_embeddings.bin",
+      "relative_path": "assets/data/sharia_embeddings.bin",
+      "description": "Dense Vector Binary Index (639 x 384 Float32)",
+      "size_bytes": 984072,
+      "size_mb": 0.94,
+      "sha256": "c7305b3e3fe284e3dfbda1cfdf4fa1353102835043e7790b581aec87225e5d8e"
+    },
+    {
+      "file_name": "sharia_seed.json",
+      "relative_path": "assets/data/sharia_seed.json",
+      "description": "Comprehensive Seed Rulings JSON Dataset",
+      "size_bytes": 949655,
+      "size_mb": 0.91,
+      "sha256": "336bbcbf4e94e0ab4ab274e995bc5b9b05f979a14d574cde2f390b58dc217087"
+    }
+  ],
+  "digital_signature_sha256": "c3e66f09cfef98ed2836500f5548e97b9f1db351828884bd555329f8fe7a25f2"
+}
